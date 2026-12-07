@@ -71,3 +71,28 @@ https://developer.apple.com/documentation/screensaver/screensaverview
 
 To uninstall, select another screen saver and remove
 `~/Library/Screen Savers/ClockClock24.saver`.
+
+### Diagnose memory across repeated runs
+
+On macOS 14 and later, the legacy host can retain views after dismissal and skip
+the framework stop callback. ClockClock24 stops its animation when the view
+detaches, when the framework calls stop, or when the full-screen view receives
+the system's undocumented dismissal notification. The host manages its own
+views and backing surfaces.
+
+After replacing the bundle, quit System Settings and quit any existing
+`legacyScreenSaver` instances in Activity Monitor. Start and dismiss the
+screensaver several times, checking the same host PID's Memory column after
+each dismissal. A steady footprint and a footprint that grows on each run
+call for different investigations. To see which stop path ran, use:
+
+```sh
+/usr/bin/log show --last 10m --style compact --predicate 'subsystem == "com.jaydubyah22.clockclock24" AND category == "lifecycle"'
+```
+
+To exercise the lifecycle callbacks locally:
+
+```sh
+xcrun clang -fobjc-arc -Wall -Wextra -Werror -framework Cocoa -framework ScreenSaver macos/tests/lifecycle.m -o /tmp/clockclock24-lifecycle
+/tmp/clockclock24-lifecycle "$PWD/macos/build/ClockClock24.saver"
+```

@@ -1,5 +1,6 @@
 #import <ScreenSaver/ScreenSaver.h>
 #import <math.h>
+#import <os/log.h>
 #import <stdlib.h>
 #import "Digits.h"
 #import "Choreography.h"
@@ -11,6 +12,18 @@
 #ifndef CC_DARK_MODE
 #define CC_DARK_MODE 0
 #endif
+
+// Undocumented, best-effort fallback for the legacy host on macOS 14 and later.
+static NSString *const CCWillStopNotification = @"com.apple.screensaver.willstop";
+
+static os_log_t ccLifecycleLog(void) {
+    static os_log_t log;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        log = os_log_create("com.jaydubyah22.clockclock24", "lifecycle");
+    });
+    return log;
+}
 
 static CGFloat ccFaceRadius(NSRect bounds) {
     return fmin(NSWidth(bounds) / 20.0, NSHeight(bounds) / 9.0);
@@ -30,6 +43,7 @@ static NSRect ccCenteredRect(NSPoint center, CGFloat extent) {
     CCStyleSelection _styleSelection;
     double _angles[24][2];
     BOOL _hasSample;
+    BOOL _observingStop;
     CFAbsoluteTime _lastSampleTime;
     CFAbsoluteTime _nextSampleTime;
 }
@@ -87,10 +101,53 @@ static NSRect ccCenteredRect(NSPoint center, CGFloat extent) {
 }
 
 - (void)startAnimation {
+    if (self.isAnimating) return;
     [super startAnimation];
+    if (@available(macOS 14.0, *)) {
+        if (!self.isPreview) {
+            [[NSDistributedNotificationCenter defaultCenter]
+                addObserver:self selector:@selector(screenSaverWillStop:)
+                name:CCWillStopNotification object:nil
+                suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
+            _observingStop = YES;
+        }
+    }
+    os_log(ccLifecycleLog(), "Started (preview=%{public}d)", self.isPreview);
     @autoreleasepool {
         [self sampleAtTime:CFAbsoluteTimeGetCurrent()];
     }
+}
+
+- (void)removeStopObserver {
+    if (!_observingStop) return;
+    [[NSDistributedNotificationCenter defaultCenter]
+        removeObserver:self name:CCWillStopNotification object:nil];
+    _observingStop = NO;
+}
+
+- (void)stopAnimationForReason:(const char *)reason {
+    [self removeStopObserver];
+    if (!self.isAnimating) return;
+    [super stopAnimation];
+    os_log(ccLifecycleLog(), "Stopped (%{public}s, preview=%{public}d)", reason, self.isPreview);
+}
+
+- (void)stopAnimation {
+    [self stopAnimationForReason:"framework"];
+}
+
+- (void)screenSaverWillStop:(NSNotification *)notification {
+    (void)notification;
+    if (_observingStop) [self stopAnimationForReason:"willstop"];
+}
+
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    if (!self.window) [self stopAnimationForReason:"window detached"];
+}
+
+- (void)dealloc {
+    [self removeStopObserver];
 }
 
 - (void)animateOneFrame {
